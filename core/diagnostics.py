@@ -38,7 +38,12 @@ def configuration_errors(cfg, *, require_default_voice=True):
     if cfg.get("format") not in ("mp3", "wav", "opus", "pcm", "flac"):
         errors.append("音频格式须为 mp3、wav、opus、pcm 或 flac")
     if cfg.get("provider") == "breeze":
-        for field, lower, upper in (("volume", 0.01, 2), ("guidance_scale", 1, 10)):
+        for field, lower, upper in (
+            ("volume", 0.01, 2),
+            ("guidance_scale", 1, 10),
+            ("tail_check_retries", 0, 5),
+            ("tail_padding_ms", 0, 1000),
+        ):
             try:
                 value = float(cfg[field])
                 valid = math.isfinite(value) and lower <= value <= upper

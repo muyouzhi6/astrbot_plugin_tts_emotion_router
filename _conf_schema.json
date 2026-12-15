@@ -178,6 +178,24 @@
             "description": "情绪自动指导",
             "default": true,
             "hint": "开启后按 emotion_route 识别的情绪追加中文表演指导；若使用非中文文本可关闭。"
+          },
+          "tail_check_enable": {
+            "type": "bool",
+            "description": "末端声学检查",
+            "default": true,
+            "hint": "检测 WAV 末音节过短/过轻或末尾硬切，命中时重试，避免坏渲染被缓存复用。"
+          },
+          "tail_check_retries": {
+            "type": "int",
+            "description": "末端异常重试次数",
+            "default": 1,
+            "hint": "范围 0～5；仅末端检查命中时额外重试，会增加 API 调用次数。"
+          },
+          "tail_padding_ms": {
+            "type": "int",
+            "description": "尾部补静音 (ms)",
+            "default": 100,
+            "hint": "范围 0～1000；在音频末尾补静音，消除硬切咔哒声；0 为关闭。"
           }
         }
       },

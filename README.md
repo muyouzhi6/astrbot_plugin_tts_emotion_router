@@ -124,6 +124,9 @@ SiliconFlow 最小配置（在插件配置面板填写）：
 - `language_code`：两位 ISO 639-1 代码，如 `zh`；留空由模型判断
 - `use_speaker_boost`：增强与参考音色的相似度
 - `emotion_instructions_enable`：默认开启，按情绪自动追加中文表演指导；非中文文本可关闭
+- `tail_check_enable`：默认开启，对 WAV 做末端声学检查（末音节过短/过轻或末尾硬切），命中时重试且不缓存坏渲染
+- `tail_check_retries`：`0`～`5`，末端异常时的额外重试次数，默认 `1`
+- `tail_padding_ms`：`0`～`1000`，音频末尾补静音毫秒数，默认 `100`；`0` 为关闭
 
 `voice_map` 可继续按情绪映射不同 Breeze 音色；只用一个音色时，情绪差异由自动情绪指导完成。API 说明见 [Breeze API reference](https://docs.breezeblue.ai/api-reference/introduction)，API Key 在 [Breeze 控制台](https://breezeblue.ai/app/developer/api-keys) 创建。
 

@@ -19,6 +19,9 @@ from .constants import (
     DEFAULT_API_TIMEOUT,
     DEFAULT_BREEZE_MODEL,
     DEFAULT_BREEZE_SAMPLE_RATE,
+    DEFAULT_BREEZE_TAIL_CHECK_ENABLE,
+    DEFAULT_BREEZE_TAIL_CHECK_RETRIES,
+    DEFAULT_BREEZE_TAIL_PADDING_MS,
     DEFAULT_BREEZE_URL,
     DEFAULT_COOLDOWN,
     DEFAULT_EMO_MARKER_TAG,
@@ -285,6 +288,9 @@ class ConfigManager:
             "use_speaker_boost": False,
             "emotion_instructions_enable": True,
             "sample_rate": DEFAULT_BREEZE_SAMPLE_RATE,
+            "tail_check_enable": DEFAULT_BREEZE_TAIL_CHECK_ENABLE,
+            "tail_check_retries": DEFAULT_BREEZE_TAIL_CHECK_RETRIES,
+            "tail_padding_ms": DEFAULT_BREEZE_TAIL_PADDING_MS,
         }
         for k, v in br_defaults.items():
             if k not in br:
@@ -539,6 +545,9 @@ class ConfigManager:
                 "use_speaker_boost": bool(br.get("use_speaker_boost", False)),
                 "emotion_instructions_enable": bool(br.get("emotion_instructions_enable", True)),
                 "sample_rate": _safe_int(br.get("sample_rate"), DEFAULT_BREEZE_SAMPLE_RATE),
+                "tail_check_enable": bool(br.get("tail_check_enable", DEFAULT_BREEZE_TAIL_CHECK_ENABLE)),
+                "tail_check_retries": _safe_int(br.get("tail_check_retries"), DEFAULT_BREEZE_TAIL_CHECK_RETRIES),
+                "tail_padding_ms": _safe_int(br.get("tail_padding_ms"), DEFAULT_BREEZE_TAIL_PADDING_MS),
                 "timeout": timeout,
                 "max_retries": max_retries,
                 "default_voice": voice_id,
@@ -735,6 +744,8 @@ class ConfigManager:
         if provider == "breeze":
             check("tts_engine.breeze.volume", provider_cfg.get("volume", 1.0), 0.01, 2)
             check("tts_engine.breeze.guidance_scale", provider_cfg.get("guidance_scale", 1.0), 1, 10)
+            check("tts_engine.breeze.tail_check_retries", provider_cfg.get("tail_check_retries", DEFAULT_BREEZE_TAIL_CHECK_RETRIES), 0, 5)
+            check("tts_engine.breeze.tail_padding_ms", provider_cfg.get("tail_padding_ms", DEFAULT_BREEZE_TAIL_PADDING_MS), 0, 1000)
         segment = self.get_segmented_tts_config()
         for key, default in (("fixed_interval", 1.5), ("adaptive_buffer", 0.5),
                              ("max_segments", 10), ("min_segment_chars", 50),

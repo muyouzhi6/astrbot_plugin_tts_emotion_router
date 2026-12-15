@@ -170,6 +170,9 @@ class TTSEmotionRouter(Star):
                 use_speaker_boost=api_cfg.get("use_speaker_boost", False),
                 emotion_instructions_enable=api_cfg.get("emotion_instructions_enable", True),
                 sample_rate=api_cfg.get("sample_rate", 24000),
+                tail_check_enable=api_cfg.get("tail_check_enable", True),
+                tail_check_retries=api_cfg.get("tail_check_retries", 1),
+                tail_padding_ms=api_cfg.get("tail_padding_ms", 100),
                 max_retries=api_cfg.get("max_retries", 2),
                 timeout=api_cfg.get("timeout", 30),
             )

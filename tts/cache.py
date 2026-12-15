@@ -4,6 +4,7 @@ import functools
 import hashlib
 import inspect
 import json
+import logging
 import os
 import tempfile
 import weakref
@@ -11,6 +12,8 @@ from pathlib import Path
 
 from ..core.diagnostics import DecoderUnavailable, check_decoder, decode_duration
 from .errors import failure, set_failure
+
+logger = logging.getLogger(__name__)
 
 
 def audio_cache(method):
@@ -48,7 +51,6 @@ def audio_cache(method):
             try:
                 await asyncio.to_thread(decode_duration, path, self.format,
                                         getattr(self, "sample_rate", 0), getattr(self, "channel", 1))
-                return True
             except DecoderUnavailable as exc:
                 set_failure("decoder", str(exc))
                 return None
@@ -58,6 +60,18 @@ def audio_cache(method):
             except ValueError:
                 set_failure("audio_invalid", "音频无法完整解码，请检查服务商格式与采样率")
                 return False
+            validator = getattr(self, "_validate_cached_audio", None)
+            if validator is not None:
+                try:
+                    if not await validator(path):
+                        return False
+                except Exception as exc:
+                    logger.warning(
+                        "audio_cache: acoustic validation failed for %s: %s",
+                        path,
+                        exc,
+                    )
+            return True
 
         async with lock:
             if target.exists():

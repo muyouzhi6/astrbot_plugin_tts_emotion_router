@@ -1,7 +1,12 @@
+import array
 import asyncio
+from dataclasses import dataclass
 import logging
+import math
 from pathlib import Path
 import shutil
+import statistics
+import sys
 import time
 from typing import Optional
 import wave
@@ -13,6 +18,27 @@ from ..core.constants import (
 )
 
 logger = logging.getLogger(__name__)
+
+TAIL_FRAME_MS = 5.0
+TAIL_THRESHOLD_RATIO = 0.1
+TAIL_MIN_DURATION_MS = 300.0
+TAIL_MIN_LAST_SYLLABLE_MS = 120.0
+TAIL_LOW_PEAK_RATIO = 0.7
+TAIL_MIN_SILENCE_MS = 10.0
+
+
+@dataclass(frozen=True)
+class WavTailAnalysis:
+    """Acoustic summary of the final syllable in a WAV file."""
+
+    checked: bool
+    ok: bool
+    reason: str = ""
+    duration_ms: float = 0.0
+    last_syllable_ms: float = 0.0
+    last_syllable_peak: float = 0.0
+    median_peak: float = 0.0
+    tail_silence_ms: float = 0.0
 
 
 def ensure_dir(p: Path):
@@ -266,3 +292,136 @@ def _validate_audio_file_sync(
             f"validate_audio_file: validation failed: {audio_path}, error: {e}"
         )
         return False
+
+
+def _read_wav_mono(audio_path: Path) -> tuple[list[float], int]:
+    with wave.open(str(audio_path), "rb") as wav_file:
+        if wav_file.getcomptype() != "NONE":
+            raise ValueError(f"unsupported WAV compression: {wav_file.getcomptype()}")
+        channels = wav_file.getnchannels()
+        width = wav_file.getsampwidth()
+        rate = wav_file.getframerate()
+        frames = wav_file.readframes(wav_file.getnframes())
+    if channels <= 0 or rate <= 0:
+        raise ValueError("invalid WAV parameters")
+    if width == 1:
+        values = [(byte - 128) / 128.0 for byte in frames]
+    elif width == 2:
+        raw = array.array("h")
+        raw.frombytes(frames)
+        if sys.byteorder == "big":
+            raw.byteswap()
+        values = [value / 32768.0 for value in raw]
+    elif width == 3:
+        values = []
+        for offset in range(0, len(frames) - 2, 3):
+            value = int.from_bytes(frames[offset:offset + 3], "little", signed=True)
+            values.append(value / 8388608.0)
+    elif width == 4:
+        raw = array.array("i")
+        raw.frombytes(frames)
+        if sys.byteorder == "big":
+            raw.byteswap()
+        values = [value / 2147483648.0 for value in raw]
+    else:
+        raise ValueError(f"unsupported WAV sample width: {width}")
+    if channels > 1:
+        mono = []
+        for offset in range(0, len(values) - channels + 1, channels):
+            mono.append(sum(values[offset:offset + channels]) / channels)
+        values = mono
+    return values, rate
+
+
+def _frame_levels(samples: list[float], frame_len: int) -> list[float]:
+    levels = []
+    for start in range(0, len(samples), frame_len):
+        chunk = samples[start:start + frame_len]
+        if not chunk:
+            break
+        levels.append(math.sqrt(sum(value * value for value in chunk) / len(chunk)))
+    return levels
+
+
+def analyze_wav_tail(
+    audio_path: Path,
+    *,
+    frame_ms: float = TAIL_FRAME_MS,
+    threshold_ratio: float = TAIL_THRESHOLD_RATIO,
+    min_duration_ms: float = TAIL_MIN_DURATION_MS,
+    min_last_syllable_ms: float = TAIL_MIN_LAST_SYLLABLE_MS,
+    low_peak_ratio: float = TAIL_LOW_PEAK_RATIO,
+    min_tail_silence_ms: float = TAIL_MIN_SILENCE_MS,
+) -> WavTailAnalysis:
+    """Check whether a WAV file ends with a shortened or hard-cut syllable.
+
+    Uses a 5 ms RMS envelope and a threshold at 10% of the global peak.
+    Returns ``checked=False`` when the file is too short, silent, or not
+    readable as PCM WAV, so callers can treat it as "no verdict".
+    """
+    try:
+        samples, rate = _read_wav_mono(audio_path)
+    except (EOFError, OSError, ValueError, wave.Error) as exc:
+        logger.warning("analyze_wav_tail: cannot read %s: %s", audio_path, exc)
+        return WavTailAnalysis(checked=False, ok=True, reason="unreadable")
+    if not samples or rate <= 0:
+        return WavTailAnalysis(checked=False, ok=True, reason="empty")
+    duration_ms = len(samples) * 1000.0 / rate
+    if duration_ms < min_duration_ms:
+        return WavTailAnalysis(
+            checked=False, ok=True, reason="too_short", duration_ms=duration_ms
+        )
+    frame_len = max(1, round(rate * frame_ms / 1000.0))
+    levels = _frame_levels(samples, frame_len)
+    global_peak = max(levels)
+    if global_peak <= 1e-6:
+        return WavTailAnalysis(
+            checked=False, ok=True, reason="silent", duration_ms=duration_ms
+        )
+    threshold = global_peak * threshold_ratio
+    active = [level >= threshold for level in levels]
+    runs = []
+    start = None
+    for index, is_active in enumerate(active):
+        if is_active and start is None:
+            start = index
+        elif not is_active and start is not None:
+            runs.append((start, index))
+            start = None
+    if start is not None:
+        runs.append((start, len(active)))
+    if not runs:
+        return WavTailAnalysis(
+            checked=False, ok=True, reason="no_active", duration_ms=duration_ms
+        )
+    trailing = 0
+    for is_active in reversed(active):
+        if is_active:
+            break
+        trailing += 1
+    tail_silence_ms = trailing * frame_ms
+    last_start, last_end = runs[-1]
+    last_syllable_ms = (last_end - last_start) * frame_ms
+    last_peak = max(levels[last_start:last_end])
+    median_peak = statistics.median(
+        max(levels[start:end]) for start, end in runs
+    )
+    reason = ""
+    if tail_silence_ms <= min_tail_silence_ms:
+        reason = "hard_cut"
+    elif (
+        len(runs) >= 3
+        and last_syllable_ms < min_last_syllable_ms
+        and last_peak < median_peak * low_peak_ratio
+    ):
+        reason = "short_tail"
+    return WavTailAnalysis(
+        checked=True,
+        ok=not reason,
+        reason=reason,
+        duration_ms=duration_ms,
+        last_syllable_ms=last_syllable_ms,
+        last_syllable_peak=last_peak,
+        median_peak=median_peak,
+        tail_silence_ms=tail_silence_ms,
+    )
