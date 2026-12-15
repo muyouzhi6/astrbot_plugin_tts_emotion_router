@@ -9,7 +9,7 @@ from urllib.parse import quote
 
 import aiohttp
 
-from ..utils.audio import validate_audio_file
+from ..utils.audio import analyze_wav_tail, append_audio_silence, validate_audio_file
 from .cache import audio_cache
 from .errors import http_failure, set_failure
 
@@ -65,6 +65,9 @@ class BreezeTTS:
         use_speaker_boost: bool = False,
         emotion_instructions_enable: bool = True,
         sample_rate: int = 24000,
+        tail_check_enable: bool = True,
+        tail_check_retries: int = 1,
+        tail_padding_ms: int = 100,
     ):
         self.api_url = (api_url or "https://api.breeze.blue/v1").rstrip("/")
         self.api_key = api_key or ""
@@ -80,6 +83,9 @@ class BreezeTTS:
         self.use_speaker_boost = bool(use_speaker_boost)
         self.emotion_instructions_enable = bool(emotion_instructions_enable)
         self.sample_rate = sample_rate
+        self.tail_check_enable = bool(tail_check_enable)
+        self.tail_check_retries = max(0, int(tail_check_retries or 0))
+        self.tail_padding_ms = max(0, int(tail_padding_ms or 0))
         self.max_retries = max_retries
         self.timeout = timeout
         self._session: Optional[aiohttp.ClientSession] = None
@@ -145,6 +151,22 @@ class BreezeTTS:
         except (TypeError, ValueError):
             return fallback
 
+    async def _validate_cached_audio(self, path: Path) -> bool:
+        if not self.tail_check_enable or self.format != "wav":
+            return True
+        analysis = await asyncio.to_thread(analyze_wav_tail, path)
+        if not analysis.checked or analysis.ok:
+            return True
+        logger.warning(
+            "BreezeTTS: 音频末端检查未通过 reason=%s last_ms=%.0f last_peak=%.3f median=%.3f tail_silence_ms=%.0f",
+            analysis.reason,
+            analysis.last_syllable_ms,
+            analysis.last_syllable_peak,
+            analysis.median_peak,
+            analysis.tail_silence_ms,
+        )
+        return False
+
     @audio_cache
     async def synth(
         self,
@@ -182,8 +204,12 @@ class BreezeTTS:
             self._session = aiohttp.ClientSession(timeout=client_timeout)
 
         backoff = 1.0
+        network_retries_left = self.max_retries
+        tail_retries_left = self.tail_check_retries if self.tail_check_enable else 0
+        attempt = 0
 
-        for attempt in range(1, self.max_retries + 2):
+        while True:
+            attempt += 1
             try:
                 async with self._session.post(
                     url,
@@ -212,7 +238,10 @@ class BreezeTTS:
                         content = await response.read()
                         if not content:
                             set_failure("audio", "Breeze 返回空音频，请重试")
-                            continue
+                            if network_retries_left > 0:
+                                network_retries_left -= 1
+                                continue
+                            break
 
                         await asyncio.to_thread(out_path.write_bytes, content)
                         if not await validate_audio_file(
@@ -221,7 +250,53 @@ class BreezeTTS:
                             strict_format=True,
                         ):
                             set_failure("audio", "供应商音频损坏，请重试或检查模型与音频格式")
-                            continue
+                            if network_retries_left > 0:
+                                network_retries_left -= 1
+                                continue
+                            break
+
+                        if self.tail_check_enable and self.format == "wav":
+                            analysis = await asyncio.to_thread(analyze_wav_tail, out_path)
+                            if analysis.checked and not analysis.ok:
+                                logger.warning(
+                                    "BreezeTTS: 音频末端检查未通过 reason=%s last_ms=%.0f last_peak=%.3f median=%.3f tail_silence_ms=%.0f attempt=%s",
+                                    analysis.reason,
+                                    analysis.last_syllable_ms,
+                                    analysis.last_syllable_peak,
+                                    analysis.median_peak,
+                                    analysis.tail_silence_ms,
+                                    attempt,
+                                )
+                                if tail_retries_left > 0:
+                                    tail_retries_left -= 1
+                                    set_failure("audio", "Breeze 音频末尾异常，正在重试")
+                                    continue
+                                set_failure("audio", "Breeze 音频末尾异常，请重试或检查模型与音频格式")
+                                break
+
+                        if self.tail_padding_ms > 0 and self.format in ("wav", "mp3", "opus", "pcm"):
+                            padded_path = out_dir / f"breeze.padded.{self.format}"
+                            try:
+                                await append_audio_silence(
+                                    out_path,
+                                    padded_path,
+                                    self.tail_padding_ms,
+                                    audio_format=self.format,
+                                    sample_rate=self.sample_rate,
+                                )
+                                if await validate_audio_file(
+                                    padded_path,
+                                    expected_format=self.format,
+                                    strict_format=True,
+                                ):
+                                    out_path = padded_path
+                                else:
+                                    logger.warning("BreezeTTS: 尾部补静音结果校验失败，保留原音频")
+                            except Exception as exc:
+                                logger.warning(
+                                    "BreezeTTS: 尾部补静音失败，保留原音频: %s",
+                                    exc,
+                                )
 
                         logger.info(
                             "BreezeTTS: 生成音频 %s (%d bytes)",
@@ -244,7 +319,8 @@ class BreezeTTS:
                     http_failure(response.status)
                     if response.status == 402 and self._error_code(err) == "API_KEY_CREDIT_LIMIT_EXCEEDED":
                         set_failure("balance", "Breeze API Key 额度已用尽，请提高或重置 Key 预算，或充值账户")
-                    if response.status in (429, 500, 502, 503) and attempt <= self.max_retries:
+                    if response.status in (429, 500, 502, 503) and network_retries_left > 0:
+                        network_retries_left -= 1
                         await asyncio.sleep(self._retry_delay(response, backoff))
                         backoff = min(backoff * 2, 8)
                         continue
@@ -256,7 +332,8 @@ class BreezeTTS:
                     type(exc).__name__,
                 )
                 set_failure("network", "Breeze 请求或音频处理异常，请检查网络、服务地址和 ffmpeg", True)
-                if attempt <= self.max_retries:
+                if network_retries_left > 0:
+                    network_retries_left -= 1
                     await asyncio.sleep(backoff)
                     backoff = min(backoff * 2, 8)
                     continue

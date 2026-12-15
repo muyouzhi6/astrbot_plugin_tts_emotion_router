@@ -250,6 +250,9 @@ DEFAULT_MINIMAX_PROXY: str = ""
 DEFAULT_BREEZE_URL: str = "https://api.breeze.blue/v1"
 DEFAULT_BREEZE_MODEL: str = "breeze-tts-2"
 DEFAULT_BREEZE_SAMPLE_RATE: int = 24000
+DEFAULT_BREEZE_TAIL_CHECK_ENABLE: bool = True
+DEFAULT_BREEZE_TAIL_CHECK_RETRIES: int = 1
+DEFAULT_BREEZE_TAIL_PADDING_MS: int = 100
 
 MINIMAX_EXPRESSIVE_MODELS: Tuple[str, ...] = ("speech-2.8-hd", "speech-2.8-turbo")
 MINIMAX_EXPRESSIVE_TAGS: Tuple[str, ...] = (
